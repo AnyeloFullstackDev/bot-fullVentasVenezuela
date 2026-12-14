@@ -1,0 +1,53 @@
+# Variables de entorno y secretos (NUNCA subir a Git)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+
+# Archivos SQL, respaldos y bases de datos locales
+*.sql
+*.sql.*
+*.dump
+*.bak
+*.sqlite
+*.sqlite3
+*.db
+sql/
+migrations/
+
+# Dependencias y compilación Node / TypeScript
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Logs y archivos temporales
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+tmp/
+temp/
+
+# Audio temporal (STT / TTS)
+*.ogg
+*.oga
+*.opus
+*.wav
+*.mp3
+*.m4a
+
+# Editores y sistema operativo
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
