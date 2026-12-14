@@ -1,0 +1,15 @@
+{
+  "name": "fullventas-bot-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types --env-file-if-exists=.env src/index.ts",
+    "dev:polling": "node --experimental-strip-types --env-file-if-exists=.env src/polling.ts",
+    "sync:bcv": "node --experimental-strip-types --env-file-if-exists=.env src/syncBcvOnce.ts",
+    "test": "node --experimental-strip-types --test tests/gateway.test.ts"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
