@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  createAiRuntimeFromEnv,
+  createGeminiTranscribeFn,
+  createGroqTranscribeFn,
+  GeminiInterpreter,
+  GroqInterpreter,
+} from '../src/ai/cloudInterpreter.ts';
+import { POST as vercelWebhookPost } from '../api/telegram/webhook.ts';
+import { GET as vercelSetupGet } from '../api/telegram/setup.ts';
 import { validarIntencionEstructurada } from '../src/ai/intentSchema.ts';
 import { extractJsonFromModelOutput } from '../src/ai/ollamaClient.ts';
 import { resolverMutacionCompleta, resolverPresentacion, resolverProducto } from '../src/domain/resolver.ts';
@@ -631,4 +640,211 @@ test('ejecutarSyncTasasBcv actualiza tasas cuando BDV responde y avisa por Teleg
   assert.match(sentAlerts[0].text, /Omagon/);
   assert.match(sentAlerts[0].text, /actualiza la tasa manualmente/i);
   assert.deepEqual(registeredAlerts, ['emp-1']);
+});
+
+test('GroqInterpreter valida intención estructurada, descarta campos inyectados y rechaza salida inválida', async () => {
+  const groq = new GroqInterpreter({
+    apiKey: 'gsk_test_fake',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  intent: 'sale',
+                  product_query: 'harina pan',
+                  quantity: 3,
+                  payment_method: 'PAGO_MOVIL',
+                  empresa_id: 'attacker_tenant',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      ),
+  });
+
+  const okRes = await groq.interpret('vendí 3 harina pan por pago móvil');
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.intent.intent, 'sale');
+    assert.equal(okRes.intent.quantity, 3);
+    assert.equal(okRes.intent.payment_method, 'PAGO_MOVIL');
+    assert.equal('empresa_id' in okRes.intent, false);
+  }
+
+  const groqBad = new GroqInterpreter({
+    apiKey: 'gsk_test_fake',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ intent: 'drop_database' }) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      ),
+  });
+  const badRes = await groqBad.interpret('borra todo');
+  assert.equal(badRes.ok, false);
+});
+
+test('GeminiInterpreter interpreta intención JSON válida y createGeminiTranscribeFn transcribe audio', async () => {
+  const gemini = new GeminiInterpreter({
+    apiKey: 'AIza_test_fake',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      intent: 'stock_query',
+                      product_query: 'arroz mary',
+                      quantity: null,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      ),
+  });
+
+  const res = await gemini.interpret('cuánto arroz mary queda');
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.intent.intent, 'stock_query');
+    assert.equal(res.intent.product_query, 'arroz mary');
+  }
+
+  const stt = createGeminiTranscribeFn({
+    apiKey: 'AIza_test_fake',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'llegaron 2 bultos de harina pan' }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      ),
+  });
+  const sttRes = await stt({
+    whisperUrl: '',
+    audioBuffer: new Uint8Array([1, 2, 3, 4]),
+    mimeType: 'audio/ogg',
+    hotwords: 'Harina PAN, Arroz Mary',
+  });
+  assert.equal(sttRes.ok, true);
+  if (sttRes.ok) {
+    assert.equal(sttRes.text, 'llegaron 2 bultos de harina pan');
+  }
+});
+
+test('createGroqTranscribeFn envía multipart Whisper y maneja errores HTTP con seguridad', async () => {
+  let sawFormData = false;
+  const sttOk = createGroqTranscribeFn({
+    apiKey: 'gsk_test_fake',
+    fetchFn: async (_url, init) => {
+      sawFormData = init?.body instanceof FormData;
+      return new Response(JSON.stringify({ text: 'vendí 5 maltas' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+
+  const ok = await sttOk({
+    whisperUrl: '',
+    audioBuffer: new Uint8Array([10, 20, 30]),
+    mimeType: 'audio/ogg',
+    hotwords: 'Malta Polar',
+  });
+  assert.equal(sawFormData, true);
+  assert.equal(ok.ok, true);
+  if (ok.ok) assert.equal(ok.text, 'vendí 5 maltas');
+
+  const sttFail = createGroqTranscribeFn({
+    apiKey: 'gsk_test_fake',
+    fetchFn: async () => new Response('rate limited', { status: 429 }),
+  });
+  const fail = await sttFail({
+    whisperUrl: '',
+    audioBuffer: new Uint8Array([10, 20]),
+    mimeType: 'audio/ogg',
+  });
+  assert.equal(fail.ok, false);
+});
+
+test('createAiRuntimeFromEnv prioriza groq > gemini > ollama y valida claves explícitas', () => {
+  const groqRt = createAiRuntimeFromEnv({ GROQ_API_KEY: 'gsk_123' });
+  assert.equal(groqRt.providerKind, 'groq');
+  assert.equal(groqRt.voiceEnabled, true);
+  assert.equal(typeof groqRt.transcribeFn, 'function');
+
+  const geminiRt = createAiRuntimeFromEnv({ GEMINI_API_KEY: 'AIza_123' });
+  assert.equal(geminiRt.providerKind, 'gemini');
+  assert.equal(geminiRt.voiceEnabled, true);
+  assert.equal(typeof geminiRt.transcribeFn, 'function');
+
+  const ollamaRt = createAiRuntimeFromEnv({});
+  assert.equal(ollamaRt.providerKind, 'ollama');
+  assert.equal(ollamaRt.voiceEnabled, false);
+
+  assert.throws(() => createAiRuntimeFromEnv({ AI_PROVIDER: 'groq' }), /GROQ_API_KEY/);
+  assert.throws(() => createAiRuntimeFromEnv({ AI_PROVIDER: 'gemini' }), /GEMINI_API_KEY/);
+});
+
+test('Endpoints Vercel /api/telegram/webhook y /api/telegram/setup exigen secreto válido y aplican cabeceras OWASP', async () => {
+  const prevSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  process.env.TELEGRAM_WEBHOOK_SECRET = 'secreto_de_prueba_muy_seguro_12345';
+
+  try {
+    // Sin token -> 401
+    const unauth = await vercelWebhookPost(
+      new Request('https://bot.fullventasvenezuela.com/api/telegram/webhook', {
+        method: 'POST',
+        body: JSON.stringify({ update_id: 1 }),
+      })
+    );
+    assert.equal(unauth.status, 401);
+    assert.equal(unauth.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(unauth.headers.get('x-frame-options'), 'DENY');
+    assert.match(unauth.headers.get('x-robots-tag') || '', /noindex/);
+
+    // Payload > 64KB -> 413
+    const huge = await vercelWebhookPost(
+      new Request('https://bot.fullventasvenezuela.com/api/telegram/webhook', {
+        method: 'POST',
+        headers: { 'x-telegram-bot-api-secret-token': 'secreto_de_prueba_muy_seguro_12345' },
+        body: 'x'.repeat(70 * 1024),
+      })
+    );
+    assert.equal(huge.status, 413);
+
+    // JSON inválido -> 400
+    const badJson = await vercelWebhookPost(
+      new Request('https://bot.fullventasvenezuela.com/api/telegram/webhook', {
+        method: 'POST',
+        headers: { 'x-telegram-bot-api-secret-token': 'secreto_de_prueba_muy_seguro_12345' },
+        body: '{malformed',
+      })
+    );
+    assert.equal(badJson.status, 400);
+
+    // Setup sin Authorization Bearer -> 401
+    const setupUnauth = await vercelSetupGet(
+      new Request('https://bot.fullventasvenezuela.com/api/telegram/setup', { method: 'GET' })
+    );
+    assert.equal(setupUnauth.status, 401);
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    } else {
+      process.env.TELEGRAM_WEBHOOK_SECRET = prevSecret;
+    }
+  }
 });
