@@ -690,18 +690,18 @@ test('GroqInterpreter valida intención estructurada, descarta campos inyectados
   assert.equal(badRes.ok, false);
 });
 
-test('GeminiInterpreter interpreta intención JSON válida, soporta claves Vertex AQ.* y AI Studio AIza* y transcribe audio', async () => {
-  const vertexEp = resolveGeminiEndpoint('AQ.fake_vertex_express_key', 'gemini-2.5-flash');
-  assert.match(vertexEp.url, /^https:\/\/aiplatform\.googleapis\.com\/v1\/publishers\/google\/models\/gemini-2\.5-flash:generateContent$/);
-  assert.equal(vertexEp.headers['x-goog-api-key'], 'AQ.fake_vertex_express_key');
+test('GeminiInterpreter interpreta intención JSON válida con gemini-3.5-flash-lite en AI Studio/Vertex y transcribe audio', async () => {
+  const studioEp = resolveGeminiEndpoint('AQ.fake_aistudio_key', 'gemini-3.5-flash-lite');
+  assert.match(studioEp.url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent$/);
+  assert.equal(studioEp.headers['x-goog-api-key'], 'AQ.fake_aistudio_key');
 
-  const studioEp = resolveGeminiEndpoint('AIza_test_fake', 'gemini-2.5-flash');
-  assert.match(studioEp.url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent$/);
-  assert.equal(studioEp.headers['x-goog-api-key'], 'AIza_test_fake');
+  const vertexEp = resolveGeminiEndpoint('AQ.fake_vertex_key', 'gemini-3.5-flash-lite', 'vertex');
+  assert.match(vertexEp.url, /^https:\/\/aiplatform\.googleapis\.com\/v1\/publishers\/google\/models\/gemini-3\.5-flash-lite:generateContent$/);
+  assert.equal(vertexEp.headers['x-goog-api-key'], 'AQ.fake_vertex_key');
 
   let calledUrl = '';
   const gemini = new GeminiInterpreter({
-    apiKey: 'AQ.test_vertex_fake',
+    apiKey: 'AQ.test_studio_fake',
     fetchFn: async (url) => {
       calledUrl = String(url);
       return new Response(
@@ -728,7 +728,7 @@ test('GeminiInterpreter interpreta intención JSON válida, soporta claves Verte
   });
 
   const res = await gemini.interpret('cuánto arroz mary queda');
-  assert.match(calledUrl, /aiplatform\.googleapis\.com/);
+  assert.match(calledUrl, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
   assert.equal(res.ok, true);
   if (res.ok) {
     assert.equal(res.intent.intent, 'stock_query');

@@ -193,21 +193,25 @@ export function createGroqTranscribeFn(cfg: {
 }
 
 /**
- * Resuelve el endpoint REST de Gemini automáticamente según el tipo de clave:
- * - `AQ.*` -> Vertex AI Express Mode (`aiplatform.googleapis.com/v1/publishers/google/models/...`)
- * - `AIza*` -> Google AI Studio / Gemini Developer API (`generativelanguage.googleapis.com/v1beta/models/...`)
- * Envía siempre la clave en el encabezado `x-goog-api-key` (nunca en query string).
+ * Resuelve el endpoint REST de Gemini:
+ * - Por defecto (`studio`): Google AI Studio (`generativelanguage.googleapis.com/v1beta/models/...`)
+ *   soporta claves `AQ.*` y `AIza*` enviadas siempre en el encabezado `x-goog-api-key`.
+ * - Modo explícito `vertex` (`GEMINI_API_MODE=vertex`): Vertex AI Express (`aiplatform.googleapis.com/...`).
  */
-export function resolveGeminiEndpoint(apiKey: string, model: string): {
+export function resolveGeminiEndpoint(
+  apiKey: string,
+  model: string,
+  mode: 'studio' | 'vertex' = 'studio'
+): {
   url: string;
   headers: Record<string, string>;
 } {
   const cleanKey = apiKey.trim();
   const cleanModel = encodeURIComponent(model.trim());
-  const isVertexExpress = cleanKey.startsWith('AQ.');
-  const url = isVertexExpress
-    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${cleanModel}:generateContent`
-    : `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
+  const url =
+    mode === 'vertex'
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${cleanModel}:generateContent`
+      : `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
 
   return {
     url,
@@ -219,12 +223,13 @@ export function resolveGeminiEndpoint(apiKey: string, model: string): {
 }
 
 /**
- * Intérprete estructurado vía Google Gemini API / Vertex AI Express (`gemini-2.5-flash`).
+ * Intérprete estructurado vía Google Gemini API (`gemini-3.5-flash-lite`).
  * Soporta tanto intención por texto como transcripción nativa de audio sin servicios extra.
  */
 export class GeminiInterpreter implements IntentInterpreter {
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly mode: 'studio' | 'vertex';
   private readonly timeoutMs: number;
   private readonly fetchFn: typeof fetch;
   private consecutiveFailures = 0;
@@ -233,11 +238,13 @@ export class GeminiInterpreter implements IntentInterpreter {
   constructor(cfg: {
     apiKey: string;
     model?: string;
+    mode?: 'studio' | 'vertex';
     timeoutMs?: number;
     fetchFn?: typeof fetch;
   }) {
     this.apiKey = cfg.apiKey.trim();
-    this.model = (cfg.model || 'gemini-2.5-flash').trim();
+    this.model = (cfg.model || 'gemini-3.5-flash-lite').trim();
+    this.mode = cfg.mode ?? 'studio';
     this.timeoutMs = cfg.timeoutMs ?? 25_000;
     this.fetchFn = cfg.fetchFn ?? fetch;
   }
@@ -258,7 +265,7 @@ export class GeminiInterpreter implements IntentInterpreter {
     }
 
     try {
-      const { url: endpoint, headers } = resolveGeminiEndpoint(this.apiKey, this.model);
+      const { url: endpoint, headers } = resolveGeminiEndpoint(this.apiKey, this.model, this.mode);
       const response = await this.fetchFn(endpoint, {
         method: 'POST',
         headers,
@@ -344,10 +351,12 @@ export class GeminiInterpreter implements IntentInterpreter {
 export function createGeminiTranscribeFn(cfg: {
   apiKey: string;
   model?: string;
+  mode?: 'studio' | 'vertex';
   fetchFn?: typeof fetch;
 }): CloudTranscribeFn {
   const apiKey = cfg.apiKey.trim();
-  const model = (cfg.model || 'gemini-2.5-flash').trim();
+  const model = (cfg.model || 'gemini-3.5-flash-lite').trim();
+  const mode = cfg.mode ?? 'studio';
   const doFetch = cfg.fetchFn ?? fetch;
 
   return async (params) => {
@@ -357,7 +366,7 @@ export function createGeminiTranscribeFn(cfg: {
         ? ` Vocabulario de referencia (productos/depósitos): ${params.hotwords.trim().slice(0, 400)}.`
         : '';
 
-      const { url: endpoint, headers } = resolveGeminiEndpoint(apiKey, model);
+      const { url: endpoint, headers } = resolveGeminiEndpoint(apiKey, model, mode);
       const res = await doFetch(endpoint, {
         method: 'POST',
         headers,
@@ -451,16 +460,21 @@ export function createAiRuntimeFromEnv(env: NodeJS.ProcessEnv = process.env): {
     if (!geminiKey) {
       throw new Error('AI_PROVIDER=gemini requiere GEMINI_API_KEY.');
     }
+    const geminiMode =
+      (env.GEMINI_API_MODE || '').trim().toLowerCase() === 'vertex' ? 'vertex' : 'studio';
+    const geminiModel = (env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
     return {
       providerKind: 'gemini',
       interpreter: new GeminiInterpreter({
         apiKey: geminiKey,
-        model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+        model: geminiModel,
+        mode: geminiMode,
         timeoutMs: Number(env.AI_TIMEOUT_MS || 25_000),
       }),
       transcribeFn: createGeminiTranscribeFn({
         apiKey: geminiKey,
-        model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+        model: geminiModel,
+        mode: geminiMode,
       }),
       voiceEnabled: true,
     };
