@@ -25,6 +25,9 @@ export type GatewayDeps = {
   provider: MessagingProvider;
   interpreter: Pick<OllamaInterpreter, 'interpret'>;
   telegramWebhookSecret: string;
+  telegramBotToken?: string;
+  botBaseUrl?: string;
+  aiProviderKind?: string;
   whisperUrl?: string;
   piperTtsUrl?: string;
   transcribeFn?: typeof transcribirAudioWhisper;
@@ -434,12 +437,107 @@ export function createGatewayServer(deps: GatewayDeps): http.Server {
 
     const url = new URL(req.url || '/', 'http://localhost');
 
-    if (req.method === 'GET' && url.pathname === '/health') {
-      sendJson(res, 200, { status: 'ok', service: 'fullventas-bot-gateway' });
+    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/api/health')) {
+      sendJson(res, 200, {
+        ok: true,
+        status: 'ok',
+        service: 'fullventas-bot-gateway',
+        aiProvider: deps.aiProviderKind || 'configured',
+        voiceEnabled: Boolean(deps.transcribeFn || deps.whisperUrl),
+      });
       return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/webhooks/telegram') {
+    if (url.pathname === '/api/telegram/setup' && (req.method === 'GET' || req.method === 'POST')) {
+      const authHeader = Array.isArray(req.headers.authorization)
+        ? req.headers.authorization[0]
+        : req.headers.authorization || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+      if (!verifySecretToken(bearer, deps.telegramWebhookSecret)) {
+        sendJson(res, 401, { error: 'No autorizado.' });
+        return;
+      }
+
+      const botToken = (deps.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      if (!botToken) {
+        sendJson(res, 500, { error: 'Falta TELEGRAM_BOT_TOKEN.' });
+        return;
+      }
+
+      if (req.method === 'GET') {
+        try {
+          const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/getWebhookInfo`, {
+            method: 'GET',
+            signal: AbortSignal.timeout(10_000),
+          });
+          const data = (await tgRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            result?: {
+              url?: string;
+              pending_update_count?: number;
+              last_error_message?: string;
+            };
+          };
+          sendJson(res, 200, {
+            ok: Boolean(data.ok),
+            url: data.result?.url || '',
+            pendingUpdateCount: data.result?.pending_update_count ?? 0,
+            lastErrorMessage: data.result?.last_error_message ?? null,
+          });
+        } catch {
+          sendJson(res, 502, { error: 'No se pudo consultar Telegram.' });
+        }
+        return;
+      }
+
+      const host = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host || '';
+      const explicitBase = (deps.botBaseUrl || process.env.BOT_BASE_URL || '')
+        .trim()
+        .replace(/\/+$/, '');
+      const baseUrl = explicitBase || (host ? `https://${host}` : '');
+
+      if (!baseUrl.startsWith('https://')) {
+        sendJson(res, 400, {
+          error: 'El webhook de Telegram requiere una URL pública HTTPS (ej. https://bot.fullventasvenezuela.com).',
+        });
+        return;
+      }
+
+      const webhookUrl = `${baseUrl}/api/telegram/webhook`;
+      try {
+        const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({
+            url: webhookUrl,
+            secret_token: deps.telegramWebhookSecret,
+            allowed_updates: ['message', 'callback_query'],
+          }),
+        });
+        const data = (await tgRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          description?: string;
+        };
+        if (!tgRes.ok || !data.ok) {
+          sendJson(res, 502, { ok: false, error: data.description || `Telegram HTTP ${tgRes.status}` });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          webhookUrl,
+          message: 'Webhook HTTPS del bot de inventario registrado en Telegram correctamente.',
+        });
+      } catch {
+        sendJson(res, 502, { error: 'No se pudo registrar el webhook en Telegram.' });
+      }
+      return;
+    }
+
+    if (
+      req.method === 'POST' &&
+      (url.pathname === '/webhooks/telegram' || url.pathname === '/api/telegram/webhook')
+    ) {
       const ip = req.socket.remoteAddress || 'unknown';
       if (!ipLimiter.allow(`ip:${ip}`)) {
         sendJson(res, 429, { error: 'Demasiadas solicitudes.' });
@@ -479,7 +577,9 @@ export function createGatewayServer(deps: GatewayDeps): http.Server {
       try {
         await handleIncomingMessage(parsed, deps);
         sendJson(res, 200, { ok: true });
-      } catch {
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : 'Error interno';
+        console.error(`[bot-gateway] Error procesando update: ${detail}`);
         // Error genérico sin filtrar stack trace ni secretos
         sendJson(res, 500, { error: 'Error interno procesando mensaje.' });
       }

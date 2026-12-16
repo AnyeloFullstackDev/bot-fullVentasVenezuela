@@ -28,7 +28,8 @@ const repo = new SupabaseGatewayRepository(
   requireEnv('SUPABASE_SERVICE_ROLE_KEY')
 );
 
-const provider = new TelegramProvider(requireEnv('TELEGRAM_BOT_TOKEN'));
+const telegramBotToken = requireEnv('TELEGRAM_BOT_TOKEN');
+const provider = new TelegramProvider(telegramBotToken);
 const ai = createAiRuntimeFromEnv();
 
 const server = createGatewayServer({
@@ -36,6 +37,9 @@ const server = createGatewayServer({
   provider,
   interpreter: ai.interpreter,
   telegramWebhookSecret: requireEnv('TELEGRAM_WEBHOOK_SECRET'),
+  telegramBotToken,
+  botBaseUrl: process.env.BOT_BASE_URL?.trim() || undefined,
+  aiProviderKind: ai.providerKind,
   whisperUrl: ai.whisperUrl,
   transcribeFn: ai.transcribeFn,
   piperTtsUrl: process.env.PIPER_TTS_URL?.trim() || undefined,
@@ -53,7 +57,7 @@ server.listen(port, '127.0.0.1', () => {
   );
 });
 
-if (process.env.BCV_CRON_ENABLED !== 'false') {
+if (!process.env.VERCEL && process.env.BCV_CRON_ENABLED !== 'false') {
   const hoursVe = (process.env.BCV_CRON_HOURS_VE || '9,14')
     .split(',')
     .map((h) => Number(h.trim()))
