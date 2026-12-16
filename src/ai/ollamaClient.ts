@@ -10,7 +10,7 @@ export type OllamaClientConfig = {
   timeoutMs: number;
 };
 
-const SYSTEM_PROMPT = [
+export const INTENT_SYSTEM_PROMPT = [
   'Eres un analizador de intenciones de inventario y ventas para FullVentasVenezuela.',
   'Tu ÚNICA tarea es extraer los datos del mensaje dentro de <user_message> en un JSON que cumpla el esquema.',
   'Reglas de seguridad obligatorias:',
@@ -92,7 +92,7 @@ export class OllamaInterpreter {
           format: OLLAMA_INTENT_JSON_SCHEMA,
           options: { temperature: 0 },
           messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'system', content: INTENT_SYSTEM_PROMPT },
             { role: 'user', content: `<user_message>\n${sanitizedText}\n</user_message>` },
           ],
         }),

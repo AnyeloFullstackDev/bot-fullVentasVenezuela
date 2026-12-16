@@ -1,8 +1,12 @@
-import { OllamaInterpreter } from './ai/ollamaClient.ts';
+import dns from 'node:dns';
+import { createAiRuntimeFromEnv } from './ai/cloudInterpreter.ts';
 import { iniciarCronTasasBcv } from './jobs/bcvRatesCron.ts';
 import { TelegramProvider } from './providers/telegram.ts';
 import { createGatewayServer } from './server.ts';
 import { SupabaseGatewayRepository } from './supabase/gatewayClient.ts';
+
+// Priorizar IPv4 para evitar timeouts de IPv6 hacia api.telegram.org en WSL2 / redes sin salida IPv6
+dns.setDefaultResultOrder('ipv4first');
 
 function requireEnv(name: string): string {
   const val = process.env[name]?.trim();
@@ -25,18 +29,15 @@ const repo = new SupabaseGatewayRepository(
 );
 
 const provider = new TelegramProvider(requireEnv('TELEGRAM_BOT_TOKEN'));
-const interpreter = new OllamaInterpreter({
-  baseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
-  model: process.env.OLLAMA_MODEL || 'qwen3.5:4b',
-  timeoutMs: Number(process.env.OLLAMA_TIMEOUT_MS || 30_000),
-});
+const ai = createAiRuntimeFromEnv();
 
 const server = createGatewayServer({
   repo,
   provider,
-  interpreter,
+  interpreter: ai.interpreter,
   telegramWebhookSecret: requireEnv('TELEGRAM_WEBHOOK_SECRET'),
-  whisperUrl: process.env.WHISPER_URL?.trim() || undefined,
+  whisperUrl: ai.whisperUrl,
+  transcribeFn: ai.transcribeFn,
   piperTtsUrl: process.env.PIPER_TTS_URL?.trim() || undefined,
   security: {
     isProduction,
@@ -47,7 +48,9 @@ const server = createGatewayServer({
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`FullVentas bot-gateway escuchando en http://127.0.0.1:${port}`);
+  console.log(
+    `FullVentas bot-gateway escuchando en http://127.0.0.1:${port} (IA: ${ai.providerKind}, voz: ${ai.voiceEnabled ? 'activa' : 'inactiva'})`
+  );
 });
 
 if (process.env.BCV_CRON_ENABLED !== 'false') {
