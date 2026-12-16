@@ -1,8 +1,12 @@
-import { OllamaInterpreter } from './ai/ollamaClient.ts';
+import dns from 'node:dns';
+import { createAiRuntimeFromEnv } from './ai/cloudInterpreter.ts';
 import { iniciarCronTasasBcv } from './jobs/bcvRatesCron.ts';
 import { parseTelegramUpdate, TelegramProvider } from './providers/telegram.ts';
 import { handleIncomingMessage, type GatewayDeps } from './server.ts';
 import { SupabaseGatewayRepository } from './supabase/gatewayClient.ts';
+
+// Priorizar IPv4 para evitar timeouts de IPv6 hacia api.telegram.org en WSL2 / redes corporativas
+dns.setDefaultResultOrder('ipv4first');
 
 function requireEnv(name: string): string {
   const val = process.env[name]?.trim();
@@ -25,18 +29,15 @@ const repo = new SupabaseGatewayRepository(
 );
 
 const provider = new TelegramProvider(requireEnv('TELEGRAM_BOT_TOKEN'));
-const interpreter = new OllamaInterpreter({
-  baseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
-  model: process.env.OLLAMA_MODEL || 'qwen3.5:4b',
-  timeoutMs: Number(process.env.OLLAMA_TIMEOUT_MS || 30_000),
-});
+const ai = createAiRuntimeFromEnv();
 
 const deps: GatewayDeps = {
   repo,
   provider,
-  interpreter,
+  interpreter: ai.interpreter,
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || 'dev-polling',
-  whisperUrl: process.env.WHISPER_URL?.trim() || undefined,
+  whisperUrl: ai.whisperUrl,
+  transcribeFn: ai.transcribeFn,
   piperTtsUrl: process.env.PIPER_TTS_URL?.trim() || undefined,
   security: {
     isProduction: false,
@@ -79,14 +80,17 @@ async function sleep(ms: number): Promise<void> {
 
 async function main(): Promise<void> {
   await provider.deleteWebhook(false);
-  console.log('FullVentas bot-gateway activo en modo desarrollo (Telegram long-polling).');
+  console.log(
+    `FullVentas bot-gateway activo en modo desarrollo (Telegram long-polling | IA: ${ai.providerKind} | voz: ${ai.voiceEnabled ? 'activa' : 'inactiva'}).`
+  );
   console.log('Ya puedes escribirle a tu bot en Telegram. Presiona Ctrl+C para detener.');
 
   let offset = 0;
+  const pollTimeoutSec = Math.max(5, Math.min(25, Number(process.env.TELEGRAM_POLL_TIMEOUT_SEC || 10)));
 
   while (running) {
     try {
-      const updates = await provider.getUpdates(offset, 20);
+      const updates = await provider.getUpdates(offset, pollTimeoutSec);
       for (const update of updates) {
         if (typeof update.update_id === 'number') {
           offset = Math.max(offset, update.update_id + 1);
@@ -103,7 +107,15 @@ async function main(): Promise<void> {
     } catch (err: unknown) {
       if (!running) break;
       const msg = err instanceof Error ? err.message : 'Error de polling';
-      console.error('[bot-gateway] Error consultando Telegram:', msg);
+      const causeCode =
+        err instanceof Error &&
+        err.cause &&
+        typeof err.cause === 'object' &&
+        'code' in err.cause &&
+        typeof (err.cause as { code?: unknown }).code === 'string'
+          ? ` (${(err.cause as { code: string }).code})`
+          : '';
+      console.error(`[bot-gateway] Error consultando Telegram: ${msg}${causeCode}`);
       await sleep(3000);
     }
   }
