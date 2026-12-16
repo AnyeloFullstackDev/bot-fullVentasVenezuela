@@ -19,12 +19,19 @@
 sql/
 migrations/
 
-# Dependencias y compilación Node / TypeScript
+# Dependencias, Vercel y compilación Node / TypeScript
 node_modules/
+.vercel/
 dist/
 build/
 coverage/
 *.tsbuildinfo
+
+# Agentes, planes y notas internas
+.agents/
+.claude/
+.cursor/
+*.plan.md
 
 # Logs y archivos temporales
 logs/
