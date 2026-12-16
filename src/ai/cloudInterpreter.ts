@@ -193,7 +193,33 @@ export function createGroqTranscribeFn(cfg: {
 }
 
 /**
- * Intérprete estructurado vía Google Gemini API (`gemini-2.5-flash`).
+ * Resuelve el endpoint REST de Gemini automáticamente según el tipo de clave:
+ * - `AQ.*` -> Vertex AI Express Mode (`aiplatform.googleapis.com/v1/publishers/google/models/...`)
+ * - `AIza*` -> Google AI Studio / Gemini Developer API (`generativelanguage.googleapis.com/v1beta/models/...`)
+ * Envía siempre la clave en el encabezado `x-goog-api-key` (nunca en query string).
+ */
+export function resolveGeminiEndpoint(apiKey: string, model: string): {
+  url: string;
+  headers: Record<string, string>;
+} {
+  const cleanKey = apiKey.trim();
+  const cleanModel = encodeURIComponent(model.trim());
+  const isVertexExpress = cleanKey.startsWith('AQ.');
+  const url = isVertexExpress
+    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${cleanModel}:generateContent`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
+
+  return {
+    url,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': cleanKey,
+    },
+  };
+}
+
+/**
+ * Intérprete estructurado vía Google Gemini API / Vertex AI Express (`gemini-2.5-flash`).
  * Soporta tanto intención por texto como transcripción nativa de audio sin servicios extra.
  */
 export class GeminiInterpreter implements IntentInterpreter {
@@ -232,10 +258,10 @@ export class GeminiInterpreter implements IntentInterpreter {
     }
 
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+      const { url: endpoint, headers } = resolveGeminiEndpoint(this.apiKey, this.model);
       const response = await this.fetchFn(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         signal: AbortSignal.timeout(this.timeoutMs),
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: INTENT_SYSTEM_PROMPT }] },
@@ -331,10 +357,10 @@ export function createGeminiTranscribeFn(cfg: {
         ? ` Vocabulario de referencia (productos/depósitos): ${params.hotwords.trim().slice(0, 400)}.`
         : '';
 
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const { url: endpoint, headers } = resolveGeminiEndpoint(apiKey, model);
       const res = await doFetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         signal: AbortSignal.timeout(30_000),
         body: JSON.stringify({
           contents: [

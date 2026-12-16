@@ -6,6 +6,7 @@ import {
   createGroqTranscribeFn,
   GeminiInterpreter,
   GroqInterpreter,
+  resolveGeminiEndpoint,
 } from '../src/ai/cloudInterpreter.ts';
 import { POST as vercelWebhookPost } from '../api/telegram/webhook.ts';
 import { GET as vercelSetupGet } from '../api/telegram/setup.ts';
@@ -689,11 +690,21 @@ test('GroqInterpreter valida intención estructurada, descarta campos inyectados
   assert.equal(badRes.ok, false);
 });
 
-test('GeminiInterpreter interpreta intención JSON válida y createGeminiTranscribeFn transcribe audio', async () => {
+test('GeminiInterpreter interpreta intención JSON válida, soporta claves Vertex AQ.* y AI Studio AIza* y transcribe audio', async () => {
+  const vertexEp = resolveGeminiEndpoint('AQ.fake_vertex_express_key', 'gemini-2.5-flash');
+  assert.match(vertexEp.url, /^https:\/\/aiplatform\.googleapis\.com\/v1\/publishers\/google\/models\/gemini-2\.5-flash:generateContent$/);
+  assert.equal(vertexEp.headers['x-goog-api-key'], 'AQ.fake_vertex_express_key');
+
+  const studioEp = resolveGeminiEndpoint('AIza_test_fake', 'gemini-2.5-flash');
+  assert.match(studioEp.url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent$/);
+  assert.equal(studioEp.headers['x-goog-api-key'], 'AIza_test_fake');
+
+  let calledUrl = '';
   const gemini = new GeminiInterpreter({
-    apiKey: 'AIza_test_fake',
-    fetchFn: async () =>
-      new Response(
+    apiKey: 'AQ.test_vertex_fake',
+    fetchFn: async (url) => {
+      calledUrl = String(url);
+      return new Response(
         JSON.stringify({
           candidates: [
             {
@@ -712,10 +723,12 @@ test('GeminiInterpreter interpreta intención JSON válida y createGeminiTranscr
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
-      ),
+      );
+    },
   });
 
   const res = await gemini.interpret('cuánto arroz mary queda');
+  assert.match(calledUrl, /aiplatform\.googleapis\.com/);
   assert.equal(res.ok, true);
   if (res.ok) {
     assert.equal(res.intent.intent, 'stock_query');
@@ -723,7 +736,7 @@ test('GeminiInterpreter interpreta intención JSON válida y createGeminiTranscr
   }
 
   const stt = createGeminiTranscribeFn({
-    apiKey: 'AIza_test_fake',
+    apiKey: 'AQ.test_vertex_fake',
     fetchFn: async () =>
       new Response(
         JSON.stringify({
